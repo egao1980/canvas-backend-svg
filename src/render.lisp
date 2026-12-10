@@ -52,9 +52,10 @@
 ;;;   "Scatter chart" "Histogram".
 ;;; DESC = the chart description, else
 ;;;   (format nil "~A of ~D series: ~{~A~^, ~}." label n items), item =
-;;;   (format nil "~A (~D ~A~:P)" name count noun count) -- noun "point" for
-;;;   line/scatter, "bar" for bar, "value" for histogram; count = the number of
-;;;   points of that series: "Line chart of 1 series: a (3 points)."
+;;;   (format nil "~A (~D ~A~:P)" name count noun count) -- noun by the
+;;;   series' effective mark: "point" for line/scatter/step/area, "bar" for
+;;;   bar, "value" for histogram; count = the number of points of that
+;;;   series: "Line chart of 1 series: a (3 points)."
 ;;;
 ;;; ---------------------------------------------------------------- layout
 ;;; Margins: left 56 (72 with a y-axis label), right 16, top 16 (40 with a
@@ -98,11 +99,23 @@
 ;;; series has a COLOR. Marks inside, in point order; each mark has exactly one
 ;;; child, <title>TIP</title>. TIP = the series' label for that point when the
 ;;; series has LABELS, else the default below.
+;;; 0.2.0: each series is drawn by its effective mark
+;;; (CANVAS:SERIES-EFFECTIVE-MARK: its :mark, else the chart kind). On :line
+;;; and :scatter charts any of :line :scatter :step :area mixes freely.
+;;; MARKERS = CANVAS:SERIES-MARKERS-P (:auto -> on up to
+;;; CANVAS:*AUTO-MARKERS-LIMIT* points), forced on below 2 points (no line).
 ;;;   line:    <polyline points="x,y x,y …" fill="none" stroke="currentColor"
-;;;            stroke-width="2"></polyline> (only with 2 or more points; no
-;;;            title), then per point <circle cx cy r="3" fill="currentColor">.
-;;;            Default TIP "X, Y".
+;;;            stroke-width="2"></polyline> (only with 2 or more points), then
+;;;            with MARKERS per point <circle cx cy r="3" fill="currentColor">.
+;;;            Without MARKERS the polyline is the only mark and carries
+;;;            <title>NAME</title>; with them it has no title. Default TIP "X, Y".
+;;;   step:    as line, the polyline going step-after: x,y of each point, then
+;;;            the next point's x at this y, …, ending at the last point.
+;;;   area:    <polygon points="X0,B x,y … Xn,B" fill="currentColor"
+;;;            fill-opacity="0.25" stroke="none"></polygon> (B = round(pos(base)),
+;;;            base as for bars; 2 or more points; no title), then as line.
 ;;;   scatter: per point <circle cx cy r="4" fill="currentColor">. TIP "X, Y".
+;;;            MARKERS does not apply: the circles are the mark.
 ;;;   bar:     categories = the distinct point strings (STRING=) in first-seen
 ;;;            order over all series. Band c: width BW = (X1 - X0) / ncat,
 ;;;            start X0 + c BW; the group of bars is inset BW/10 on each side,
@@ -129,11 +142,23 @@
 ;;;            TIP "A to B: COUNT" (A, B the bin's edges). Series LABELS are
 ;;;            ignored for histograms. X ticks: as for a linear axis, from
 ;;;            NICE-TICKS on [lo, hi], those within [lo, hi]; explicit TICKS win.
+;;;            0.2.0: only series with mark NIL are binned (lo/hi, counts and
+;;;            the share n count those). Series with a :line :scatter :step
+;;;            :area mark are overlays of (x . y) points on the same x scale
+;;;            and y axis (their y values join the y domain); points with x
+;;;            outside [lo, hi] are dropped. No binned series: [lo, hi] from
+;;;            the overlays' x values.
 ;;;
 ;;; LEGEND, shown when CHART-LEGEND is T, or :AUTO with more than one series:
-;;;   <g> with, per series, starting at cx = X0:
-;;;     <rect data-series="N" [color="C"] x=cx y="6" width="10" height="10" fill="currentColor"></rect>
-;;;     <text x=cx+14 y="16">NAME</text>
+;;;   <g> with, per series, starting at cx = X0, a SWATCH by effective mark;
+;;;   every swatch element starts with data-series="N" [color="C"] (TAG):
+;;;     bar, histogram: <rect TAG x=cx y="6" width="10" height="10" fill="currentColor"></rect>
+;;;     scatter: <circle TAG cx=cx+5 cy="11" r="4" fill="currentColor"></circle>
+;;;     line, step: <line TAG x1=cx y1="11" x2=cx+10 y2="11" stroke="currentColor" stroke-width="2"></line>
+;;;         then with MARKERS <circle TAG cx=cx+5 cy="11" r="3" fill="currentColor"></circle>
+;;;     area: <rect TAG x=cx y="6" width="10" height="10" fill="currentColor" fill-opacity="0.25"></rect>
+;;;         <line TAG x1=cx y1="6" x2=cx+10 y2="6" stroke="currentColor" stroke-width="2"></line>
+;;;     then <text x=cx+14 y="16">NAME</text>
 ;;;   next cx = cx + 14 + 7 (length NAME) + 16.
 ;;;
 ;;; ---------------------------------------------------------------- safety
@@ -314,26 +339,61 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
   (lambda ()
     (concatenate 'string (funcall (%ax-tip ax) (%rat x)) ", " (funcall (%ax-tip ay) (%rat y)))))
 
-(defun %line-marks (series ax ay)
-  (let ((points (%points series)))
-    (append
-     (when (cdr points)
-       (list (canvas:el :polyline
-                        (list :points (format nil "~{~D,~D~^ ~}"
-                                              (loop for (x . y) in points
-                                                    collect (%pos ax x) collect (%pos ay y)))
-                              :fill "none" :stroke "currentColor" :stroke-width 2))))
-     (loop for (x . y) in points
-           for i from 0
-           collect (%titled :circle (list :cx (%pos ax x) :cy (%pos ay y) :r 3
-                                          :fill "currentColor")
-                            (%tip series i (%xy-tip ax ay x y)))))))
-
-(defun %scatter-marks (series ax ay)
+(defun %indexed-points (series keep)
+  "(i x . y) for each point of SERIES whose x satisfies KEEP (NIL = all)."
   (loop for (x . y) in (%points series)
         for i from 0
+        when (or (null keep) (funcall keep x))
+          collect (list* i x y)))
+
+(defun %pixel-string (pixels)
+  (format nil "~{~D,~D~^ ~}" (loop for (x . y) in pixels collect x collect y)))
+
+(defun %step-pixels (pixels)
+  "Step-after: each pixel, then the next one's x at this y."
+  (loop for (p next) on pixels
+        collect p
+        when next collect (cons (car next) (cdr p))))
+
+(defun %markers-p (series indexed)
+  (or (canvas:series-markers-p series) (null (cdr indexed))))
+
+(defun %line-marks (series mark ax ay &optional keep)
+  "MARK one of :line :step :area (see the SERIES rules)."
+  (let* ((indexed (%indexed-points series keep))
+         (pixels (loop for (nil x . y) in indexed collect (cons (%pos ax x) (%pos ay y))))
+         (markers (%markers-p series indexed))
+         (path (if (eq mark :step) (%step-pixels pixels) pixels))
+         (line-attrs (list :points (%pixel-string path)
+                           :fill "none" :stroke "currentColor" :stroke-width 2)))
+    (append
+     (when (and (eq mark :area) (cdr pixels))
+       (let ((b (%pos ay (%base ay))))
+         (list (canvas:el :polygon
+                          (list :points (%pixel-string
+                                         (append (list (cons (car (first pixels)) b))
+                                                 pixels
+                                                 (list (cons (car (car (last pixels))) b))))
+                                :fill "currentColor" :fill-opacity "0.25" :stroke "none")))))
+     (when (cdr pixels)
+       (list (if markers
+                 (canvas:el :polyline line-attrs)
+                 (%titled :polyline line-attrs (canvas:series-name series)))))
+     (when markers
+       (loop for (i x . y) in indexed
+             for (px . py) in pixels
+             collect (%titled :circle (list :cx px :cy py :r 3 :fill "currentColor")
+                              (%tip series i (%xy-tip ax ay x y))))))))
+
+(defun %scatter-marks (series ax ay &optional keep)
+  (loop for (i x . y) in (%indexed-points series keep)
         collect (%titled :circle (list :cx (%pos ax x) :cy (%pos ay y) :r 4 :fill "currentColor")
                          (%tip series i (%xy-tip ax ay x y)))))
+
+(defun %xy-marks (series mark ax ay &optional keep)
+  (ecase mark
+    (:scatter (%scatter-marks series ax ay keep))
+    ((:line :step :area) (%line-marks series mark ax ay keep))))
 
 (defun %base (ay)
   "The value bars grow from: 0 clamped into the domain (d0 for :log)."
@@ -395,35 +455,61 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                       :color (canvas:series-color series))
              marks))
 
-(defun %legend (all-series x0)
+(defun %swatch (series mark index cx)
+  "The legend swatch elements of SERIES; each carries data-series (and color)."
+  (let ((tag (list :data-series (1+ (mod index (length canvas:*chart-palette*)))
+                   :color (canvas:series-color series))))
+    (flet ((el (name attrs) (canvas:el name (append tag attrs))))
+      (ecase mark
+        ((:bar :histogram)
+         (list (el :rect (list :x cx :y 6 :width 10 :height 10 :fill "currentColor"))))
+        (:scatter
+         (list (el :circle (list :cx (+ cx 5) :cy 11 :r 4 :fill "currentColor"))))
+        ((:line :step)
+         (list* (el :line (list :x1 cx :y1 11 :x2 (+ cx 10) :y2 11
+                                :stroke "currentColor" :stroke-width 2))
+                (when (or (canvas:series-markers-p series) (null (cdr (%points series))))
+                  (list (el :circle (list :cx (+ cx 5) :cy 11 :r 3 :fill "currentColor"))))))
+        (:area
+         (list (el :rect (list :x cx :y 6 :width 10 :height 10
+                               :fill "currentColor" :fill-opacity "0.25"))
+               (el :line (list :x1 cx :y1 6 :x2 (+ cx 10) :y2 6
+                               :stroke "currentColor" :stroke-width 2))))))))
+
+(defun %legend (kind all-series x0)
   (let ((cx x0))
     (canvas:el :g nil
                (loop for s in all-series
                      for i from 0
                      for name = (canvas:series-name s)
-                     collect (canvas:el :rect (list :data-series (1+ (mod i (length canvas:*chart-palette*)))
-                                                    :color (canvas:series-color s)
-                                                    :x cx :y 6 :width 10 :height 10
-                                                    :fill "currentColor"))
+                     append (%swatch s (canvas:series-effective-mark s kind) i cx)
                      collect (canvas:el :text (list :x (+ cx 14) :y 16) name)
                      do (incf cx (+ 14 (* 7 (length name)) 16))))))
 
 ;;; ---------------------------------------------------------------- tree
 
 (defparameter +kind-texts+
-  '((:line "Line chart" "point")
-    (:bar "Bar chart" "bar")
-    (:scatter "Scatter chart" "point")
-    (:histogram "Histogram" "value"))
-  "kind -> (default title, desc noun).")
+  '((:line "Line chart")
+    (:bar "Bar chart")
+    (:scatter "Scatter chart")
+    (:histogram "Histogram"))
+  "kind -> (default title).")
 
-(defun %description (chart label noun)
+(defun %noun (mark)
+  (ecase mark
+    ((:line :scatter :step :area) "point")
+    (:bar "bar")
+    (:histogram "value")))
+
+(defun %description (chart label)
   (or (canvas:chart-description chart)
-      (let ((series (canvas:chart-series chart)))
+      (let ((series (canvas:chart-series chart))
+            (kind (canvas:chart-kind chart)))
         (format nil "~A of ~D series: ~{~A~^, ~}." label (length series)
                 (loop for s in series
                       for n = (length (canvas:series-points s))
-                      collect (format nil "~A (~D ~A~P)" (canvas:series-name s) n noun n))))))
+                      collect (format nil "~A (~D ~A~P)" (canvas:series-name s) n
+                                      (%noun (canvas:series-effective-mark s kind)) n))))))
 
 (defun %legend-p (chart)
   (let ((legend (canvas:chart-legend chart)))
@@ -447,9 +533,8 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
              (ay (%make-axis ya y-scale (%series-values series #'cdr) yb yt)))
          (values ax ay
                  (loop for s in series for i from 0
-                       collect (%series-group s i (if (eq kind :line)
-                                                      (%line-marks s ax ay)
-                                                      (%scatter-marks s ax ay)))))))
+                       collect (%series-group s i (%xy-marks s (canvas:series-effective-mark s kind)
+                                                             ax ay))))))
       (:bar
        (let* ((cats (%categories series))
               (bw (/ (- x1 x0) (max 1 (length cats))))
@@ -463,19 +548,32 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                        collect (%series-group s i (%bar-marks s i n cats x0 bw ay))))))
       (:histogram
        (let* ((bins (canvas:chart-bins chart))
-              (ax (%make-axis xa :linear (%series-values series #'identity) x0 x1 :exact t))
-              (counts (loop for s in series
+              (binned (remove-if #'canvas:series-mark series))
+              (overlays (remove-if-not #'canvas:series-mark series))
+              (ax (%make-axis xa :linear (if binned
+                                             (%series-values binned #'identity)
+                                             (%series-values overlays #'car))
+                              x0 x1 :exact t))
+              (counts (loop for s in binned
                             collect (%bin-counts (%points s) (%ax-d0 ax) (%ax-d1 ax) bins)))
+              (inside (lambda (x) (<= (%ax-d0 ax) (%rat x) (%ax-d1 ax))))
+              (ys (append (reduce #'append counts)
+                          (loop for s in overlays
+                                nconc (loop for (x . y) in (%points s)
+                                            when (funcall inside x) collect y))))
               (ay (%make-axis ya y-scale
-                              (append (if (eq y-scale :log)
-                                          (remove-if-not #'plusp (reduce #'append counts))
-                                          (reduce #'append counts))
+                              (append (if (eq y-scale :log) (remove-if-not #'plusp ys) ys)
                                       zero)
                               yb yt))
-              (n (length series)))
+              (n (length binned)))
          (values ax ay
-                 (loop for s in series for c in counts for i from 0
-                       collect (%series-group s i (%histogram-marks c i n bins ax ay)))))))))
+                 (loop for s in series for i from 0
+                       collect (%series-group
+                                s i
+                                (let ((si (position s binned)))
+                                  (if si
+                                      (%histogram-marks (nth si counts) si n bins ax ay)
+                                      (%xy-marks s (canvas:series-mark s) ax ay inside)))))))))))
 
 (defun %figure (chart id)
   (let* ((kind (canvas:chart-kind chart))
@@ -506,11 +604,11 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                              (list (canvas:el :title (list :id (concatenate 'string id "-title"))
                                               title)
                                    (canvas:el :desc (list :id (concatenate 'string id "-desc"))
-                                              (%description chart (first texts) (second texts)))
+                                              (%description chart (first texts)))
                                    (%x-axis-group ax yb x-label h)
                                    (%y-axis-group ay x0 y-label)
                                    groups
-                                   (when legendp (%legend (canvas:chart-series chart) x0)))))
+                                   (when legendp (%legend kind (canvas:chart-series chart) x0)))))
                  (when (canvas:chart-title chart)
                    (canvas:el :figcaption nil (canvas:chart-title chart)))))))
 

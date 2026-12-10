@@ -11,6 +11,16 @@ Deterministic, accessible inline SVG for the [canvas-protocol](https://github.co
 ```
 
 - All four kinds: `:line`, `:bar` (grouped, categorical), `:scatter`, `:histogram` (equal-width bins).
+- Per-series marks (0.2.0, canvas-protocol 0.6.0): each series is drawn by its `:mark` (`:line`, `:scatter`, `:step`, `:area`; NIL = the chart kind). A scatter can carry a fit `:line`; a `:histogram` chart bins its NIL-mark series and draws `:line` / `:area` / … series as overlays (points outside the bins' range dropped). Line-like series without markers (`:markers nil`, or `:auto` above `canvas:*auto-markers-limit*` = 100 points) are one `<polyline>` with a `<title>` naming the series, no `<circle>`s. Legend swatches follow the mark: rect (bars), circle (scatter), line ± marker (line, step), shaded rect + line (area).
+
+```lisp
+(canvas:make-chart :scatter
+  :series (list (canvas:make-series "obs" observations)
+                (canvas:make-series "fit" fit-points :mark :line :markers nil)))
+(canvas:make-chart :histogram :bins 20
+  :series (list (canvas:make-series "values" samples)
+                (canvas:make-series "density" density-points :mark :line)))
+```
 - Scales: linear with Heckbert nice ticks (`nice-ticks`), base-10 log (`log-ticks`), time on calendar units in UTC (`time-ticks`, via datetime-protocol).
 - Byte-deterministic output: exact rational arithmetic, integer coordinates, and fixed label formatting (`format-tick`, `format-number`).
 - Accessible: `role="img"`, `aria-labelledby` pointing at `<title>` and `<desc>`, and a `<title>` tooltip on every mark.

@@ -25,7 +25,7 @@
          (groups (remove-if-not (lambda (e) (and (string-equal "g" (stack-html:html-element-name e))
                                                  (attr e "data-series")))
                                 (elements-named n "g")))
-         (swatches (remove-if-not (lambda (e) (attr e "data-series")) (elements-named n "rect"))))
+         (swatches (swatches n)))
     (ok (equal (mapcar (lambda (g) (attr g "data-series")) groups)
                '("1" "2" "3" "4" "5" "6" "7" "8" "1")))
     (ok (equal (mapcar (lambda (r) (attr r "data-series")) swatches)

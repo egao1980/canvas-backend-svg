@@ -80,3 +80,16 @@
               for end = (search "</title>" html :start2 open-end)
               do (push (subseq html (1+ open-end) end) out)
               finally (return (nreverse out)))))
+
+(defun swatches (tree)
+  "The legend entries of TREE: elements other than <g> with data-series, a run
+of the same index (a line swatch plus its marker) counting once."
+  (let ((found '()))
+    (walk-elements tree (lambda (e)
+                          (when (and (attr e "data-series")
+                                     (not (string-equal "g" (stack-html:html-element-name e))))
+                            (push e found))))
+    (let ((out '()))
+      (dolist (e (nreverse found) (nreverse out))
+        (unless (and out (equal (attr e "data-series") (attr (first out) "data-series")))
+          (push e out))))))
