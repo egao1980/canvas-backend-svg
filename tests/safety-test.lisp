@@ -16,7 +16,14 @@
         (chart :line :series (list (series "t" (list (cons (ut 2026 1 1) 1) (cons (ut 2026 2 1) 2))))
                      :x-axis (axis :scale :time))
         (chart :histogram :series (list (series "h" '())))
-        (chart :line :series (list (series "e" '())) :width 1 :height 1)))
+        (chart :line :series (list (series "e" '())) :width 1 :height 1)
+        ;; 0.2.0 mixed marks
+        (chart :scatter :series (list (series "o" '((0 . 1) (1 . 3) (2 . 2)))
+                                      (series "fit" '((0 . 1) (2 . 3)) :mark :line :markers nil)))
+        (chart :histogram :series (list (series "v" '(1 2 2 3))
+                                        (series "d" '((1 . 1) (2 . 2) (3 . 1)) :mark :area)))
+        (chart :line :series (list (series "s" '((0 . 1) (1 . 2) (2 . 1)) :mark :step :color "red")
+                                   (series "dense" (loop for i below 300 collect (cons i (mod i 7))))))))
 
 (deftest hostile-title-and-description
   (let* ((c (chart :line :title +hostile+ :description +hostile+

@@ -59,7 +59,7 @@
              '("0 to 1: 1" "1 to 2: 3"))))
 
 (deftest legend-modes
-  (flet ((swatches (c) (remove-if-not (lambda (e) (attr e "data-series")) (elements-named (node c) "rect"))))
+  (flet ((swatches (c) (swatches (node c))))
     (ok (null (swatches (chart :line :series (list (series "a" '((0 . 0))))))) ":auto, one series")
     (ok (= 1 (length (swatches (chart :line :legend t :series (list (series "a" '((0 . 0)))))))) "T")
     (ok (null (swatches (chart :line :legend nil
