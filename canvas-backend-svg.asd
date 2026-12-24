@@ -17,7 +17,7 @@
   :in-order-to ((test-op (test-op "canvas-backend-svg/tests"))))
 
 (defsystem "canvas-backend-svg/tests"
-  :depends-on ("canvas-backend-svg" (:version "rove" "0.11.1"))
+  :depends-on ("canvas-backend-svg" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
