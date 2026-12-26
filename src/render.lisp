@@ -174,6 +174,19 @@
 ;;; another backend is already there, so (canvas:render chart) and
 ;;; CANVAS:CHART-NODE draw SVG with no further setup.
 
+;;; ---------------------------------------------------------------- 0.3.0
+;;; The kinds of canvas-protocol 0.16.0 (#9). Categories as for :bar.
+;;;   stacked-bar: a <rect> of the inner 8/10 of the band from the FROM to the TO of
+;;;     CANVAS:CHART-STACKS. TIP "CATEGORY, VALUE" (the value, not the sum).
+;;;   box: per point a <g> with the <title>, whisker, cap, whisker, cap, box and median from
+;;;     CANVAS:BOX-SUMMARY, then a <circle r="3"> an outlier with its own TIP "CATEGORY, Y".
+;;;     Boxes share a band as bars do, each 8/10 of its share.
+;;;     TIP "CATEGORY: median M, box Q1 to Q3, whiskers LOW to HIGH".
+;;;   heatmap: a <rect fill="#RRGGBB"> a cell, the one colour literal of this backend: it is
+;;;     data (CANVAS:CHART-COLOR-SCALE). TIP "X, Y: VALUE", VALUE by the colour axis' FORMAT.
+;;;     The first y category is at the top; the left margin grows to 17 + 7 a character of the
+;;;     longest (+ 16 with a label). LEGEND (:auto = shown): label, low end, ten swatches, high end.
+
 (defclass svg-backend (canvas:chart-backend) ()
   (:documentation "Pure-Lisp inline SVG chart backend."))
 
@@ -401,19 +414,16 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
       (%ax-d0 ay)
       (max (%ax-d0 ay) (min (%ax-d1 ay) 0))))
 
-(defun %bar-rect (left right v ay tip)
-  (let* ((base (%base ay))
-         (top (%pos ay (max v base)))
-         (bottom (%pos ay (min v base))))
+(defun %bar-rect (left right v ay tip &optional (base (%base ay)))
+  (let ((top (%pos ay (max v base)))
+        (bottom (%pos ay (min v base))))
     (%titled :rect (list :x left :y top :width (- right left) :height (- bottom top)
                          :fill "currentColor")
              tip)))
 
-(defun %categories (all-series)
-  (let ((cats '()))
-    (dolist (s all-series (nreverse cats))
-      (dolist (p (%points s))
-        (pushnew (car p) cats :test #'string=)))))
+(defun %category-tip (category value ay)
+  (lambda ()
+    (concatenate 'string category ", " (funcall (%ax-tip ay) (%rat value)))))
 
 (defun %bar-marks (series si nseries cats x0 bw ay)
   (let ((w (/ (* 8/10 bw) nseries)))
@@ -422,11 +432,78 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
           for c = (position cat cats :test #'string=)
           collect (let ((left (+ x0 (* c bw) (/ bw 10) (* si w))))
                     (%bar-rect (%round left) (%round (+ left w)) (%rat v) ay
-                               (%tip series i
-                                     (let ((cat cat) (v v))
-                                       (lambda ()
-                                         (concatenate 'string cat ", "
-                                                      (funcall (%ax-tip ay) (%rat v)))))))))))
+                               (%tip series i (%category-tip cat v ay)))))))
+
+(defun %stack-marks (series stack cats x0 bw ay)
+  "The bars of SERIES, whose entry in CANVAS:CHART-STACKS is STACK."
+  (loop for (cat from to) in stack
+        for (nil . v) in (%points series)
+        for i from 0
+        for left = (+ x0 (* (position cat cats :test #'string=) bw) (/ bw 10))
+        collect (%bar-rect (%round left) (%round (+ left (* 8/10 bw))) to ay
+                           (%tip series i (%category-tip cat v ay)) from)))
+
+(defun %box-tip (category summary ay)
+  (destructuring-bind (&key low q1 median q3 high &allow-other-keys) summary
+    (let ((printer (%ax-tip ay)))
+      (lambda ()
+        (format nil "~A: median ~A, box ~A to ~A, whiskers ~A to ~A" category
+                (funcall printer median) (funcall printer q1) (funcall printer q3)
+                (funcall printer low) (funcall printer high))))))
+
+(defun %box-mark (summary left right ay tip)
+  "One box from LEFT to RIGHT: a <g> with the tooltip, so that every line of it answers."
+  (destructuring-bind (&key low q1 median q3 high &allow-other-keys) summary
+    (let ((middle (%round (/ (+ left right) 2)))
+          (cap (%round (/ (- right left) 4))))
+      (flet ((y (value) (%pos ay value))
+             (line (x1 y1 x2 y2 width)
+               (canvas:el :line (list :x1 x1 :y1 y1 :x2 x2 :y2 y2
+                                      :stroke "currentColor" :stroke-width width))))
+        (canvas:el :g nil
+                   (canvas:el :title nil tip)
+                   (line middle (y low) middle (y q1) 1)
+                   (line (+ left cap) (y low) (- right cap) (y low) 1)
+                   (line middle (y q3) middle (y high) 1)
+                   (line (+ left cap) (y high) (- right cap) (y high) 1)
+                   (canvas:el :rect (list :x left :y (y q3) :width (- right left)
+                                          :height (- (y q1) (y q3))
+                                          :fill "currentColor" :fill-opacity "0.25"
+                                          :stroke "currentColor"))
+                   (line left (y median) right (y median) 2))))))
+
+(defun %box-marks (series si nseries cats x0 bw ay)
+  (let ((share (/ (* 8/10 bw) nseries)))
+    (loop for (cat . samples) in (%points series)
+          for i from 0
+          for start = (+ x0 (* (position cat cats :test #'string=) bw) (/ bw 10) (* si share))
+          for left = (%round (+ start (/ share 10)))
+          for right = (%round (+ start (* 9/10 share)))
+          for summary = (canvas:box-summary samples)
+          collect (%box-mark summary left right ay (%tip series i (%box-tip cat summary ay)))
+          append (loop for value in (getf summary :outliers)
+                       collect (%titled :circle (list :cx (%round (/ (+ left right) 2))
+                                                      :cy (%pos ay value) :r 3
+                                                      :fill "currentColor")
+                                        (funcall (%category-tip cat value ay)))))))
+
+(defun %cell-printer (chart)
+  "The printer of a heat map's values."
+  (%axis-printer (canvas:chart-color-axis chart) #'format-number))
+
+(defun %cell-marks (chart series x-cats y-cats x0 bw yt bh)
+  (let ((color (canvas:chart-color-scale chart))
+        (printer (%cell-printer chart)))
+    (loop for ((x . y) . v) in (%points series)
+          for i from 0
+          for left = (+ x0 (* (position x x-cats :test #'string=) bw))
+          for top = (+ yt (* (position y y-cats :test #'string=) bh))
+          for tip = (concatenate 'string x ", " y ": " (funcall printer (%rat v)))
+          collect (%titled :rect (list :x (%round left) :y (%round top)
+                                       :width (- (%round (+ left bw)) (%round left))
+                                       :height (- (%round (+ top bh)) (%round top))
+                                       :fill (funcall color v))
+                           (%tip series i (constantly tip))))))
 
 (defun %bin-counts (values lo hi bins)
   "A list of BINS counts of VALUES over [LO, HI]; values outside are not counted."
@@ -461,8 +538,11 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                    :color (canvas:series-color series))))
     (flet ((el (name attrs) (canvas:el name (append tag attrs))))
       (ecase mark
-        ((:bar :histogram)
+        ((:bar :stacked-bar :histogram)
          (list (el :rect (list :x cx :y 6 :width 10 :height 10 :fill "currentColor"))))
+        (:box
+         (list (el :rect (list :x cx :y 6 :width 10 :height 10 :fill "currentColor"
+                               :fill-opacity "0.25" :stroke "currentColor"))))
         (:scatter
          (list (el :circle (list :cx (+ cx 5) :cy 11 :r 4 :fill "currentColor"))))
         ((:line :step)
@@ -486,20 +566,48 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                      collect (canvas:el :text (list :x (+ cx 14) :y 16) name)
                      do (incf cx (+ 14 (* 7 (length name)) 16))))))
 
+(defun %color-legend (chart x0)
+  "The scale of a heat map's colours: its label, the low end, ten colours, the high end."
+  (multiple-value-bind (color low high) (canvas:chart-color-scale chart)
+    (let ((label (canvas:axis-label (canvas:chart-color-axis chart)))
+          (printer (%cell-printer chart))
+          (cx x0))
+      (flet ((text (string)
+               (prog1 (canvas:el :text (list :x cx :y 16) string)
+                 (incf cx (+ (* 7 (length string)) 6)))))
+        (canvas:el :g nil
+                   (when label (text label))
+                   (text (funcall printer low))
+                   (loop for step below 10
+                         for value = (+ low (* (/ step 9) (- high low)))
+                         collect (canvas:el :rect (list :x cx :y 6 :width 10 :height 10
+                                                        :fill (funcall color value)))
+                         do (incf cx 10))
+                   (progn (incf cx 6)
+                     (text (funcall printer high))))))))
+
 ;;; ---------------------------------------------------------------- tree
 
 (defparameter +kind-texts+
   '((:line "Line chart")
     (:bar "Bar chart")
     (:scatter "Scatter chart")
-    (:histogram "Histogram"))
+    (:histogram "Histogram")
+    (:stacked-bar "Stacked bar chart")
+    (:box "Box plot")
+    (:heatmap "Heat map"))
   "kind -> (default title).")
 
-(defun %noun (mark)
-  (ecase mark
-    ((:line :scatter :step :area) "point")
-    (:bar "bar")
-    (:histogram "value")))
+(defun %noun (mark count)
+  "What COUNT points of a series with MARK are called."
+  (destructuring-bind (one many)
+      (ecase mark
+        ((:line :scatter :step :area) '("point" "points"))
+        ((:bar :stacked-bar) '("bar" "bars"))
+        (:histogram '("value" "values"))
+        (:box '("box" "boxes"))
+        (:heatmap '("cell" "cells")))
+    (if (= count 1) one many)))
 
 (defun %description (chart label)
   (or (canvas:chart-description chart)
@@ -508,16 +616,27 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
         (format nil "~A of ~D series: ~{~A~^, ~}." label (length series)
                 (loop for s in series
                       for n = (length (canvas:series-points s))
-                      collect (format nil "~A (~D ~A~P)" (canvas:series-name s) n
-                                      (%noun (canvas:series-effective-mark s kind)) n))))))
+                      collect (format nil "~A (~D ~A)" (canvas:series-name s) n
+                                      (%noun (canvas:series-effective-mark s kind) n)))))))
 
 (defun %legend-p (chart)
   (let ((legend (canvas:chart-legend chart)))
     (or (eq legend t)
-        (and (eq legend :auto) (cdr (canvas:chart-series chart)) t))))
+        (and (eq legend :auto)
+             (or (eq :heatmap (canvas:chart-kind chart)) (cdr (canvas:chart-series chart)))
+             t))))
 
 (defun %series-values (series key)
   (loop for s in series nconc (mapcar key (%points s))))
+
+(defun %band-axis (categories p0 p1)
+  "-> (values axis band): a categorical axis from P0 to P1 and the length of a category's band."
+  (let ((band (/ (- p1 p0) (max 1 (length categories)))))
+    (values (%make-ax :band 0 1 p0 p1
+                      (loop for category in categories
+                            for c from 0
+                            collect (cons (%round (+ p0 (* c band) (/ band 2))) category)))
+            band)))
 
 (defun %plot (chart x0 x1 yb yt)
   "-> (values x-axis y-axis series-groups) for CHART in the plot box."
@@ -536,16 +655,44 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                        collect (%series-group s i (%xy-marks s (canvas:series-effective-mark s kind)
                                                              ax ay))))))
       (:bar
-       (let* ((cats (%categories series))
-              (bw (/ (- x1 x0) (max 1 (length cats))))
-              (ax (%make-ax :band 0 1 x0 x1
-                            (loop for cat in cats for c from 0
-                                  collect (cons (%round (+ x0 (* c bw) (/ bw 2))) cat))))
-              (ay (%make-axis ya y-scale (append (%series-values series #'cdr) zero) yb yt))
-              (n (length series)))
-         (values ax ay
-                 (loop for s in series for i from 0
-                       collect (%series-group s i (%bar-marks s i n cats x0 bw ay))))))
+       (let ((cats (canvas:chart-categories chart))
+             (ay (%make-axis ya y-scale (append (%series-values series #'cdr) zero) yb yt))
+             (n (length series)))
+         (multiple-value-bind (ax bw) (%band-axis cats x0 x1)
+           (values ax ay
+                   (loop for s in series for i from 0
+                         collect (%series-group s i (%bar-marks s i n cats x0 bw ay)))))))
+      (:stacked-bar
+       (let* ((cats (canvas:chart-categories chart))
+              (stacks (canvas:chart-stacks chart))
+              (ay (%make-axis ya :linear
+                              (append (loop for stack in stacks append (mapcar #'third stack)) zero)
+                              yb yt)))
+         (multiple-value-bind (ax bw) (%band-axis cats x0 x1)
+           (values ax ay
+                   (loop for s in series for stack in stacks for i from 0
+                         collect (%series-group s i (%stack-marks s stack cats x0 bw ay)))))))
+      (:box
+       (let ((cats (canvas:chart-categories chart))
+             (ay (%make-axis ya y-scale
+                             (loop for s in series
+                                   append (loop for (nil . samples) in (%points s)
+                                                append (coerce samples 'list)))
+                             yb yt))
+             (n (length series)))
+         (multiple-value-bind (ax bw) (%band-axis cats x0 x1)
+           (values ax ay
+                   (loop for s in series for i from 0
+                         collect (%series-group s i (%box-marks s i n cats x0 bw ay)))))))
+      (:heatmap
+       (multiple-value-bind (x-cats y-cats) (canvas:chart-categories chart)
+         (multiple-value-bind (ax bw) (%band-axis x-cats x0 x1)
+           ;; from the top down: %Y-AXIS-GROUP needs the bottom first
+           (multiple-value-bind (ay bh) (%band-axis y-cats yt yb)
+             (values ax (%make-ax :band 0 1 yb yt (%ax-ticks ay))
+                     (loop for s in series for i from 0
+                           collect (%series-group
+                                    s i (%cell-marks chart s x-cats y-cats x0 bw yt bh))))))))
       (:histogram
        (let* ((bins (canvas:chart-bins chart))
               (binned (remove-if #'canvas:series-mark series))
@@ -575,6 +722,16 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                                       (%histogram-marks (nth si counts) si n bins ax ay)
                                       (%xy-marks s (canvas:series-mark s) ax ay inside)))))))))))
 
+(defun %left-margin (chart)
+  "The room left of the plot: more when the y categories of a heat map are long."
+  (let* ((label (canvas:axis-label (canvas:chart-y-axis chart)))
+         (margin (if label 72 56)))
+    (if (eq :heatmap (canvas:chart-kind chart))
+        (loop for category in (nth-value 1 (canvas:chart-categories chart))
+              do (setf margin (max margin (+ 17 (if label 16 0) (* 7 (length category)))))
+              finally (return margin))
+        margin)))
+
 (defun %figure (chart id)
   (let* ((kind (canvas:chart-kind chart))
          (texts (rest (assoc kind +kind-texts+)))
@@ -584,7 +741,7 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
          (x-label (canvas:axis-label (canvas:chart-x-axis chart)))
          (y-label (canvas:axis-label (canvas:chart-y-axis chart)))
          (legendp (%legend-p chart))
-         (x0 (if y-label 72 56))
+         (x0 (%left-margin chart))
          (x1 (max (- w 16) (1+ x0)))
          (yt (if legendp 40 16))
          (yb (max (- h (if x-label 56 40)) (1+ yt))))
@@ -608,7 +765,9 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                                    (%x-axis-group ax yb x-label h)
                                    (%y-axis-group ay x0 y-label)
                                    groups
-                                   (when legendp (%legend kind (canvas:chart-series chart) x0)))))
+                                   (when legendp (if (eq kind :heatmap)
+                                                     (%color-legend chart x0)
+                                                     (%legend kind (canvas:chart-series chart) x0))))))
                  (when (canvas:chart-title chart)
                    (canvas:el :figcaption nil (canvas:chart-title chart)))))))
 
