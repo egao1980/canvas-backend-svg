@@ -21,7 +21,7 @@ Deterministic, accessible inline SVG for the [canvas-protocol](https://github.co
   :series (list (canvas:make-series "values" samples)
                 (canvas:make-series "density" density-points :mark :line)))
 ```
-- Scales: linear with Heckbert nice ticks (`nice-ticks`), base-10 log (`log-ticks`), time on calendar units in UTC (`time-ticks`, via datetime-protocol).
+- Scales: linear with Heckbert nice ticks (`nice-ticks`), base-10 log (`log-ticks`), time on calendar units in UTC (`time-ticks`). The tick and label functions are canvas-protocol's, exported again under the same names (0.3.0).
 - Byte-deterministic output: exact rational arithmetic, integer coordinates, and fixed label formatting (`format-tick`, `format-number`).
 - Accessible: `role="img"`, `aria-labelledby` pointing at `<title>` and `<desc>`, and a `<title>` tooltip on every mark.
 - Themeable: no colour literals but the cells of a heat map, whose colours are its data. Marks use `currentColor` and each series carries `data-series="n"`. `palette-css` gives the Okabe–Ito rules a theme includes.

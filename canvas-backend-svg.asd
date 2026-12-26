@@ -4,8 +4,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "canvas-protocol" "0.16.0")
-               (:version "html-protocol" "0.1.1")
-               (:version "datetime-protocol" "0.1.3"))
+               (:version "html-protocol" "0.1.1"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -22,7 +21,6 @@
   :serial t
   :components ((:file "package")
                (:file "golden-test")
-               (:file "ticks-test")
                (:file "scale-test")
                (:file "safety-test")
                (:file "theme-test")
