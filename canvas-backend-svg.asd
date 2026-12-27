@@ -1,9 +1,9 @@
 (defsystem "canvas-backend-svg"
-  :version "0.5.0"
+  :version "0.6.0"
   :description "Pure-Lisp SVG chart backend for canvas-protocol (H4h-1)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "canvas-protocol" "0.16.0")
+  :depends-on ((:version "canvas-protocol" "0.19.0")
                (:version "html-protocol" "0.1.1")
                (:version "xml-protocol" "0.9.0")
                (:version "xml-backend-native" "0.9.0"))
@@ -31,7 +31,9 @@
                (:file "registration-test")
                (:file "marks-test")
                (:file "kinds-test")
-               (:file "document-test"))
+               (:file "document-test")
+               (:file "edge-test")
+               (:file "horizontal-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

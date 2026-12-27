@@ -198,6 +198,28 @@
 ;;;     The first y category is at the top; the left margin grows to 17 + 7 a character of the
 ;;;     longest (+ 16 with a label). LEGEND (:auto = shown): label, low end, ten swatches, high end.
 
+;;; ---------------------------------------------------------------- 0.6.0
+;;; These rules are added to the ones above; a chart whose labels fit and that
+;;; asks for nothing new has the bytes it had.
+;;; EDGES (#13). A text is about 13/2 pixels a character wide.
+;;;   A level x label that an edge of the picture would cut is drawn against
+;;;   that edge: x=2 with text-anchor "start", or x=W-2 with "end".
+;;;   Values at the ticks of the y axis that are wider than their room (from
+;;;   the edge, or from 20 with a y-axis label, to X0-9) move X0 to
+;;;   9 + 7 (longest) + 2, or + 20 with a label; W/2 at most.
+;;; HORIZONTAL BARS (canvas-protocol#80): the x axis has the values, the y axis
+;;;   the categories in bands from YT down, a series below the one before.
+;;;   X0 = 17 + 7 (longest name), + 16 with a y-axis label; 56 or 72 at least.
+;;;   A name of more than (2/5 W) / 7 characters is cut with an ellipsis, all
+;;;   of it in a <title> of its <text>.
+;;; VALUE LABELS: a <g> after the series, a <text> a CANVAS:CHART-BAR-LABELS
+;;;   entry, 4 from the end of its bar. The value axis leaves room for them in
+;;;   the plot. None is drawn when they would lie on each other: rows less than
+;;;   12 high, columns narrower than the longest, or more than half of the plot
+;;;   taken.
+;;; VALUE LINES: a <g> before the axes, a <line> with stroke-opacity 0.15 at
+;;;   each tick of the value axis.
+
 (defclass svg-backend (canvas:chart-backend) ()
   (:documentation "Pure-Lisp inline SVG chart backend."))
 
@@ -335,9 +357,32 @@ and to the room left of P."
                (if cut (concatenate 'string (subseq text 0 (1- limit)) "…") text)
                (when cut (canvas:el :title nil text)))))
 
-(defun %x-axis-group (ax yb label h &optional tilt)
-  (let* ((x0 (%ax-px0 ax)) (x1 (%ax-px1 ax))
-         (ticks (%ax-ticks ax))
+(defun %text-width (text)
+  "About how wide TEXT is: 13/2 pixels a character, what digits need. Where room is made for a
+text it is 7 pixels a character."
+  (* 13/2 (length text)))
+
+(defun %level-label (p yb text w)
+  "TEXT centred under the tick at P or, where an edge of the picture would cut it, against that
+edge. One that is wider than the picture stays centred."
+  (let* ((width (%text-width text))
+         (half (/ width 2)))
+    (multiple-value-bind (x anchor)
+        (cond ((> width (- w 4)) (values p "middle"))
+              ((> (+ p half) w) (values (- w 2) "end"))
+              ((minusp (- p half)) (values 2 "start"))
+              (t (values p "middle")))
+      (canvas:el :text (list :x x :y (+ yb 20) :text-anchor anchor) text))))
+
+(defun %cut (text limit)
+  "TEXT, or its start and an ellipsis when it has more than LIMIT characters."
+  (if (> (length text) limit)
+      (concatenate 'string (subseq text 0 (max 0 (1- limit))) "…")
+      text))
+
+(defun %x-axis-group (ax x0 x1 yb label w h &optional tilt)
+  "The x axis from X0 to X1 along YB, in a chart of W by H."
+  (let* ((ticks (%ax-ticks ax))
          ;; tilted lines of text need 17 pixels of band each
          (every (if tilt (max 1 (ceiling (* 17 (length ticks)) (- x1 x0))) 1)))
     (canvas:el :g nil
@@ -349,26 +394,29 @@ and to the room left of P."
                      when (zerop (mod i every))
                        collect (if tilt
                                    (%tilted-label p yb text tilt)
-                                   (canvas:el :text (list :x p :y (+ yb 20) :text-anchor "middle")
-                                              text)))
+                                   (%level-label p yb text w)))
                (when label
                  (canvas:el :text (list :x (%round (/ (+ x0 x1) 2)) :y (- h 12)
                                         :text-anchor "middle")
                             label)))))
 
-(defun %y-axis-group (ax x0 label)
-  (let ((yb (%ax-px0 ax)) (yt (%ax-px1 ax)))
-    (canvas:el :g nil
-               (canvas:el :line (list :x1 x0 :y1 yb :x2 x0 :y2 yt :stroke "currentColor"))
-               (loop for (p . text) in (%ax-ticks ax)
-                     collect (canvas:el :line (list :x1 (- x0 6) :y1 p :x2 x0 :y2 p
-                                                    :stroke "currentColor"))
-                     collect (canvas:el :text (list :x (- x0 9) :y (+ p 4) :text-anchor "end") text))
-               (when label
-                 (canvas:el :text (list :transform (format nil "translate(16,~D) rotate(-90)"
-                                                           (%round (/ (+ yb yt) 2)))
-                                        :text-anchor "middle")
-                            label)))))
+(defun %y-axis-group (ax x0 yb yt label limit)
+  "The y axis at X0 from YB to YT. A tick's text longer than LIMIT is cut, with all of it as the
+tooltip."
+  (canvas:el :g nil
+             (canvas:el :line (list :x1 x0 :y1 yb :x2 x0 :y2 yt :stroke "currentColor"))
+             (loop for (p . text) in (%ax-ticks ax)
+                   for cut = (if limit (%cut text limit) text)
+                   collect (canvas:el :line (list :x1 (- x0 6) :y1 p :x2 x0 :y2 p
+                                                  :stroke "currentColor"))
+                   collect (canvas:el :text (list :x (- x0 9) :y (+ p 4) :text-anchor "end")
+                                      cut
+                                      (unless (eq cut text) (canvas:el :title nil text))))
+             (when label
+               (canvas:el :text (list :transform (format nil "translate(16,~D) rotate(-90)"
+                                                         (%round (/ (+ yb yt) 2)))
+                                      :text-anchor "middle")
+                          label))))
 
 ;;; ---------------------------------------------------------------- marks
 
@@ -457,27 +505,102 @@ and to the room left of P."
                          :fill "currentColor")
              tip)))
 
+(defun %horizontal-p (chart)
+  (eq :horizontal (canvas:chart-orientation chart)))
+
+(defun %bar-along (chart from to v axis tip &optional (base (%base axis)))
+  "The bar of a category of CHART between the pixels FROM and TO, from BASE to V on the value AXIS."
+  (if (%horizontal-p chart)
+      (let ((left (%pos axis (min v base))))
+        (%titled :rect (list :x left :y from :width (- (%pos axis (max v base)) left)
+                             :height (- to from) :fill "currentColor")
+                 tip))
+      (%bar-rect from to v axis tip base)))
+
 (defun %category-tip (category value ay)
   (lambda ()
     (concatenate 'string category ", " (funcall (%ax-tip ay) (%rat value)))))
 
-(defun %bar-marks (series si nseries cats x0 bw ay)
-  (let ((w (/ (* 8/10 bw) nseries)))
+(defun %bar-marks (chart series si cats start band axis)
+  (let ((share (/ (* 8/10 band) (length (canvas:chart-series chart)))))
     (loop for (cat . v) in (%points series)
           for i from 0
           for c = (position cat cats :test #'string=)
-          collect (let ((left (+ x0 (* c bw) (/ bw 10) (* si w))))
-                    (%bar-rect (%round left) (%round (+ left w)) (%rat v) ay
-                               (%tip series i (%category-tip cat v ay)))))))
+          collect (let ((from (+ start (* c band) (/ band 10) (* si share))))
+                    (%bar-along chart (%round from) (%round (+ from share)) (%rat v) axis
+                                (%tip series i (%category-tip cat v axis)))))))
 
-(defun %stack-marks (series stack cats x0 bw ay)
+(defun %stack-marks (chart series stack cats start band axis)
   "The bars of SERIES, whose entry in CANVAS:CHART-STACKS is STACK."
-  (loop for (cat from to) in stack
+  (loop for (cat low high) in stack
         for (nil . v) in (%points series)
         for i from 0
-        for left = (+ x0 (* (position cat cats :test #'string=) bw) (/ bw 10))
-        collect (%bar-rect (%round left) (%round (+ left (* 8/10 bw))) to ay
-                           (%tip series i (%category-tip cat v ay)) from)))
+        for from = (+ start (* (position cat cats :test #'string=) band) (/ band 10))
+        collect (%bar-along chart (%round from) (%round (+ from (* 8/10 band))) high axis
+                            (%tip series i (%category-tip cat v axis)) low)))
+
+(defun %bars-side-by-side (chart)
+  "The number of bars that CHART has beside each other in a category."
+  (if (eq :bar (canvas:chart-kind chart)) (length (canvas:chart-series chart)) 1))
+
+(defun %bar-categories (chart)
+  (multiple-value-bind (x y) (canvas:chart-categories chart) (or x y)))
+
+(defun %value-label-rooms (chart entries x0 x1 yb yt)
+  "-> (values entries low high): what of ENTRIES (CANVAS:CHART-BAR-LABELS) is drawn, all or, where
+they would lie on each other, none; and the room they need in the plot box beyond the low and
+the high end of the value axis."
+  (if (null entries)
+      (values '() 0 0)
+      (let* ((horizontal (%horizontal-p chart))
+             (across (if horizontal (- yb yt) (- x1 x0)))
+             (along (if horizontal (- x1 x0) (- yb yt)))
+             (band (/ across (length (%bar-categories chart))))
+             (n (%bars-side-by-side chart))
+             (pitch (if (= 1 n) band (/ (* 8/10 band) n)))
+             (negative (remove-if-not #'minusp entries :key #'third))
+             (positive (remove-if #'minusp entries :key #'third)))
+        (flet ((longest (entries)
+                 (reduce #'max entries :key (lambda (entry) (length (fourth entry))) :initial-value 0)))
+          (let ((high (if horizontal
+                          ;; the margin of 16 at the right is for the labels too
+                          (max 0 (- (* 7 (longest positive)) 10))
+                          16))
+                (low (cond ((null negative) 0)
+                           (horizontal (+ 6 (* 7 (longest negative))))
+                           (t 16))))
+            (if (and (<= (if horizontal 12 (+ 2 (* 13/2 (longest entries)))) pitch)
+                     (<= (+ low high) (/ along 2)))
+                (values entries low high)
+                (values '() 0 0)))))))
+
+(defun %value-labels (chart entries axis start band)
+  "The texts of ENTRIES at the ends of the bars, whose categories begin at START, BAND apart."
+  (let ((cats (%bar-categories chart))
+        (share (/ (* 8/10 band) (%bars-side-by-side chart))))
+    (canvas:el :g nil
+               (loop for (index cat value text) in entries
+                     for middle = (%round (+ start (* band (+ 1/10 (position cat cats :test #'string=)))
+                                             (* share (+ (or index 0) 1/2))))
+                     for end = (%pos axis value)
+                     for low = (minusp value)
+                     collect (canvas:el :text
+                                        (if (%horizontal-p chart)
+                                            (list :x (if low (- end 4) (+ end 4)) :y (+ middle 4)
+                                                  :text-anchor (if low "end" "start"))
+                                            (list :x middle :y (if low (+ end 13) (- end 4))
+                                                  :text-anchor "middle"))
+                                        text)))))
+
+(defun %value-lines (chart ax ay x0 x1 yb yt)
+  "A faint line through the plot at each tick of the value axis."
+  (canvas:el :g nil
+             (loop for (p) in (%ax-ticks (if (%horizontal-p chart) ax ay))
+                   collect (canvas:el :line
+                                      (append (if (%horizontal-p chart)
+                                                  (list :x1 p :y1 yt :x2 p :y2 yb)
+                                                  (list :x1 x0 :y1 p :x2 x1 :y2 p))
+                                              (list :stroke "currentColor" :stroke-opacity "0.15"))))))
 
 (defun %box-tip (category summary ay)
   (destructuring-bind (&key low q1 median q3 high &allow-other-keys) summary
@@ -674,6 +797,21 @@ and to the room left of P."
                             collect (cons (%round (+ p0 (* c band) (/ band 2))) category)))
             band)))
 
+(defun %bar-axes (chart values x0 x1 yb yt)
+  "-> (values x-axis y-axis value-axis start band) of the bars CHART for VALUES, the first category
+of horizontal bars at the top."
+  (let* ((axis (canvas:chart-value-axis chart))
+         (scale (canvas:axis-scale axis))
+         (values (if (eq scale :log) values (append values (list 0))))
+         (cats (%bar-categories chart)))
+    (if (%horizontal-p chart)
+        (let ((ax (%make-axis axis scale values x0 x1)))
+          (multiple-value-bind (ay band) (%band-axis cats yt yb)
+            (values ax ay ax yt band)))
+        (let ((ay (%make-axis axis scale values yb yt)))
+          (multiple-value-bind (ax band) (%band-axis cats x0 x1)
+            (values ax ay ay x0 band))))))
+
 (defun %plot (chart x0 x1 yb yt)
   "-> (values x-axis y-axis series-groups) for CHART in the plot box."
   (let* ((kind (canvas:chart-kind chart))
@@ -691,23 +829,20 @@ and to the room left of P."
                        collect (%series-group s i (%xy-marks s (canvas:series-effective-mark s kind)
                                                              ax ay))))))
       (:bar
-       (let ((cats (canvas:chart-categories chart))
-             (ay (%make-axis ya y-scale (append (%series-values series #'cdr) zero) yb yt))
-             (n (length series)))
-         (multiple-value-bind (ax bw) (%band-axis cats x0 x1)
-           (values ax ay
-                   (loop for s in series for i from 0
-                         collect (%series-group s i (%bar-marks s i n cats x0 bw ay)))))))
+       (multiple-value-bind (ax ay axis start band)
+           (%bar-axes chart (%series-values series #'cdr) x0 x1 yb yt)
+         (values ax ay
+                 (loop with cats = (%bar-categories chart)
+                       for s in series for i from 0
+                       collect (%series-group s i (%bar-marks chart s i cats start band axis))))))
       (:stacked-bar
-       (let* ((cats (canvas:chart-categories chart))
-              (stacks (canvas:chart-stacks chart))
-              (ay (%make-axis ya :linear
-                              (append (loop for stack in stacks append (mapcar #'third stack)) zero)
-                              yb yt)))
-         (multiple-value-bind (ax bw) (%band-axis cats x0 x1)
+       (let ((stacks (canvas:chart-stacks chart)))
+         (multiple-value-bind (ax ay axis start band)
+             (%bar-axes chart (loop for stack in stacks append (mapcar #'third stack)) x0 x1 yb yt)
            (values ax ay
-                   (loop for s in series for stack in stacks for i from 0
-                         collect (%series-group s i (%stack-marks s stack cats x0 bw ay)))))))
+                   (loop with cats = (%bar-categories chart)
+                         for s in series for stack in stacks for i from 0
+                         collect (%series-group s i (%stack-marks chart s stack cats start band axis)))))))
       (:box
        (let ((cats (canvas:chart-categories chart))
              (ay (%make-axis ya y-scale
@@ -723,9 +858,8 @@ and to the room left of P."
       (:heatmap
        (multiple-value-bind (x-cats y-cats) (canvas:chart-categories chart)
          (multiple-value-bind (ax bw) (%band-axis x-cats x0 x1)
-           ;; from the top down: %Y-AXIS-GROUP needs the bottom first
            (multiple-value-bind (ay bh) (%band-axis y-cats yt yb)
-             (values ax (%make-ax :band 0 1 yb yt (%ax-ticks ay))
+             (values ax ay
                      (loop for s in series for i from 0
                            collect (%series-group
                                     s i (%cell-marks chart s x-cats y-cats x0 bw yt bh))))))))
@@ -758,15 +892,35 @@ and to the room left of P."
                                       (%histogram-marks (nth si counts) si n bins ax ay)
                                       (%xy-marks s (canvas:series-mark s) ax ay inside)))))))))))
 
+(defun %name-limit (chart)
+  "The most characters a name at the left of horizontal bars has: two fifths of the width. NIL for
+another chart."
+  (when (%horizontal-p chart)
+    (max 1 (floor (* 2/5 (canvas:chart-width chart)) 7))))
+
 (defun %left-margin (chart)
-  "The room left of the plot: more when the y categories of a heat map are long."
+  "The room left of the plot: more when the categories at the left are long."
   (let* ((label (canvas:axis-label (canvas:chart-y-axis chart)))
-         (margin (if label 72 56)))
-    (if (eq :heatmap (canvas:chart-kind chart))
+         (margin (if label 72 56))
+         (limit (%name-limit chart)))
+    (if (or limit (eq :heatmap (canvas:chart-kind chart)))
         (loop for category in (nth-value 1 (canvas:chart-categories chart))
-              do (setf margin (max margin (+ 17 (if label 16 0) (* 7 (length category)))))
+              for n = (length category)
+              do (setf margin (max margin (+ 17 (if label 16 0) (* 7 (if limit (min limit n) n)))))
               finally (return margin))
         margin)))
+
+(defun %tick-margin (chart ay x0)
+  "X0, or more when the values at the ticks of AY need it: half the width at most."
+  (if (eq :band (%ax-scale ay))
+      x0
+      (let ((n (reduce #'max (%ax-ticks ay) :key (lambda (tick) (length (cdr tick)))
+                                            :initial-value 0))
+            (label (if (canvas:axis-label (canvas:chart-y-axis chart)) 20 0)))
+        (if (<= (* 13/2 n) (- x0 9 label))
+            x0
+            (max x0 (min (floor (canvas:chart-width chart) 2)
+                         (+ 9 (max 2 label) (* 7 n))))))))
 
 (defun %bottom-margin (categories tilt label)
   "The room below the plot: more for tilted category labels, 5 pixels each character."
@@ -782,17 +936,42 @@ and to the room left of P."
          (title (or (canvas:chart-title chart) (first texts)))
          (w (canvas:chart-width chart))
          (h (canvas:chart-height chart))
+         (horizontal (%horizontal-p chart))
          (x-label (canvas:axis-label (canvas:chart-x-axis chart)))
          (y-label (canvas:axis-label (canvas:chart-y-axis chart)))
          (legendp (%legend-p chart))
-         (x0 (%left-margin chart))
-         (x1 (max (- w 16) (1+ x0)))
          (yt (if legendp 40 16))
+         (bar-labels (when (canvas:chart-value-labels chart) (canvas:chart-bar-labels chart)))
          (bands (when (member kind '(:bar :stacked-bar :box :heatmap))
-                  (values (canvas:chart-categories chart))))
-         (tilt (%tilt-limit bands (/ (- x1 x0) (max 1 (length bands))) h))
-         (yb (max (- h (%bottom-margin bands tilt x-label)) (1+ yt))))
-    (multiple-value-bind (ax ay groups) (%plot chart x0 x1 yb yt)
+                  (values (canvas:chart-categories chart)))))
+    (labels ((draw (x0)
+               (let* ((x1 (max (- w 16) (1+ x0)))
+                      (tilt (%tilt-limit bands (/ (- x1 x0) (max 1 (length bands))) h))
+                      (yb (max (- h (%bottom-margin bands tilt x-label)) (1+ yt))))
+                 (multiple-value-bind (entries low high)
+                     (%value-label-rooms chart bar-labels x0 x1 yb yt)
+                   (multiple-value-bind (ax ay groups)
+                       (if horizontal
+                           (%plot chart (+ x0 low) (- x1 high) yb yt)
+                           (%plot chart x0 x1 (- yb low) (+ yt high)))
+                     (let ((needed (%tick-margin chart ay x0)))
+                       (if (< x0 needed)
+                           (draw needed)
+                           (parts x0 x1 yb tilt entries ax ay groups)))))))
+             (parts (x0 x1 yb tilt entries ax ay groups)
+               (list (when (canvas:chart-value-lines chart)
+                       (%value-lines chart ax ay x0 x1 yb yt))
+                     (%x-axis-group ax x0 x1 yb x-label w h tilt)
+                     (%y-axis-group ay x0 yb yt y-label (%name-limit chart))
+                     groups
+                     (when entries
+                       (let ((n (length (%bar-categories chart))))
+                         (if horizontal
+                             (%value-labels chart entries ax yt (/ (- yb yt) n))
+                             (%value-labels chart entries ay x0 (/ (- x1 x0) n)))))
+                     (when legendp (if (eq kind :heatmap)
+                                       (%color-legend chart x0)
+                                       (%legend kind (canvas:chart-series chart) x0))))))
       (canvas:el :figure (list :data-chart (%kind-name kind))
                  (stack-html:make-html-element
                   "svg"
@@ -805,20 +984,18 @@ and to the room left of P."
                                     (cons "font-family" "sans-serif")
                                     (cons "font-size" "12"))
                   :children (canvas:render
-                             (list (canvas:el :title (list :id (concatenate 'string id "-title"))
-                                              title)
-                                   (canvas:el :desc (list :id (concatenate 'string id "-desc"))
-                                              (%description chart (first texts)))
-                                   (%x-axis-group ax yb x-label h tilt)
-                                   (%y-axis-group ay x0 y-label)
-                                   groups
-                                   (when legendp (if (eq kind :heatmap)
-                                                     (%color-legend chart x0)
-                                                     (%legend kind (canvas:chart-series chart) x0))))))
+                             (list* (canvas:el :title (list :id (concatenate 'string id "-title"))
+                                               title)
+                                    (canvas:el :desc (list :id (concatenate 'string id "-desc"))
+                                               (%description chart (first texts)))
+                                    (draw (%left-margin chart)))))
                  (when (canvas:chart-title chart)
                    (canvas:el :figcaption nil (canvas:chart-title chart)))))))
 
 ;;; ---------------------------------------------------------------- entry
+
+(defmethod canvas:chart-backend-capabilities ((backend svg-backend))
+  '(:horizontal-bars :value-labels :value-lines))
 
 (defmethod canvas:render-chart ((backend svg-backend) chart &key id)
   (canvas:validate-chart chart)
