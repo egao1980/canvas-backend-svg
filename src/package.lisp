@@ -9,6 +9,8 @@
    ;; backend + registration
    #:svg-backend #:make-svg-backend #:*svg-backend*
    #:chart-id
+   ;; a file of its own (0.5.0)
+   #:chart-document
    ;; ticks
    #:nice-ticks #:log-ticks #:time-ticks
    ;; labels

@@ -29,6 +29,24 @@ Deterministic, accessible inline SVG for the [canvas-protocol](https://github.co
 - Themeable: no colour literals but the cells of a heat map, whose colours are its data. Marks use `currentColor` and each series carries `data-series="n"`. `palette-css` gives the Okabe–Ito rules a theme includes.
 - CSP-clean (`canvas:csp-violations` is empty) and survives `canvas:freeze`.
 
+## A chart as one SVG file
+
+`chart-document` (0.5.0) gives the same picture as the text of a file that needs no page: for a markdown post, a README, a mail, an `<img>`.
+
+```lisp
+(with-open-file (out "sales.svg" :direction :output :if-exists :supersede :external-format :utf-8)
+  (write-string (canvas-backend-svg:chart-document
+                 (canvas:make-chart :bar :title "Sales"
+                                    :series (list (canvas:make-series "2026" '(("Q1" . 3) ("Q2" . 5))))))
+                out))
+```
+
+- `:scheme` is `:light`, `:dark` or `:both` (the default): light, and dark for a reader who prefers it. In an `<img>` that is the reader's setting, not a switch on your page. `:light` and `:dark` have no `<style>` at all, and a program without CSS shows `:both` in light.
+- `:theme` (default `canvas:*default-theme*`, see `canvas:derive-theme`) gives the surface, the text colour and the font. Series have `canvas:*chart-palette*` and `canvas:*chart-palette-dark*`, or their own `:color`, the same in both schemes.
+- The title is drawn above the chart, in as many lines as it needs, so the file is higher than `:height` (32 pixels for one line). Title and description are there for screen readers as on a page; in an `<img>` write the `alt` too.
+- No script, no link, no reference to another file; the font is named, not embedded. Text is written by xml-protocol; a character that XML cannot hold becomes U+FFFD.
+- The same arguments give the same text. `render-chart` is unchanged. For a `canvas:make-chart-grid`, write one file a chart.
+
 Design: [cl-stack/docs/capabilities/canvas.md § H4h-1](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/canvas.md). The rules live in the header comments of `src/*.lisp`.
 
 ## License
