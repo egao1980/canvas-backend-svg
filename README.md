@@ -23,6 +23,8 @@ Deterministic, accessible inline SVG for the [canvas-protocol](https://github.co
 ```
 - Scales: linear with Heckbert nice ticks (`nice-ticks`), base-10 log (`log-ticks`), time on calendar units in UTC (`time-ticks`). The tick and label functions are canvas-protocol's, exported again under the same names (0.3.0).
 - Long category names (0.4.0): when one is wider than its band, the labels of the x axis are tilted by 45 degrees and the plot gives them room; what still does not fit ends in `…` with the whole name as a tooltip. With very narrow bands every k-th label is shown.
+- Horizontal bars (0.6.0, canvas-protocol 0.19.0): `:orientation :horizontal` for `:bar` and `:stacked-bar`. A name longer than two fifths of the width ends in `…` with the whole name as a tooltip. `:value-labels t` writes values at the ends of bars, `:value-lines t` draws lines at the values.
+- No tick label is cut at the edge of the picture (0.6.0): a date at the right end moves inwards, wide values at the left push the plot to the right. A chart whose labels fit has the same bytes as before.
 - Text is 12 pixels at the chart's own size and shrinks with the picture. Give a chart in a narrow column that column's width (`:width 320`).
 - Byte-deterministic output: exact rational arithmetic, integer coordinates, and fixed label formatting (`format-tick`, `format-number`).
 - Accessible: `role="img"`, `aria-labelledby` pointing at `<title>` and `<desc>`, and a `<title>` tooltip on every mark.
