@@ -83,3 +83,61 @@
          (html (canvas:to-html grid)))
     (ok (= 2 (occurrences "<svg" html)))
     (ok (= 2 (occurrences ">100</text>" html)) "both y axes reach 100")))
+
+;;; #2: category labels wider than their band.
+(defparameter *long-names*
+  '("policy-protocol" "rpc-backend-htmx" "canvas-backend-svg" "compute-backend-unkernel" "agent-eval"))
+
+(defun bar-html (names &rest keys)
+  (canvas:to-html
+   (apply #'canvas:make-chart :bar
+          :series (list (canvas:make-series "n" (loop for name in names for i from 1 collect (cons name i))))
+          keys)))
+
+(defun count-of (needle string)
+  (loop for start = (search needle string) then (search needle string :start2 (1+ start))
+        while start count t))
+
+(deftest long-category-labels
+  (testing "labels that fit stay level"
+    (let ((html (bar-html '("alpha" "beta" "gamma"))))
+      (ok (null (search "rotate(-45)" html)))
+      (ok (search "y=\"340\" text-anchor=\"middle\">alpha</text>" html))))
+  (testing "640 wide, 5 long names: tilted, whole, and the plot makes room"
+    (let ((html (bar-html *long-names*)))
+      (ok (= 5 (count-of "rotate(-45)" html)))
+      ;; the longest has 24 characters: 23 + 5 * 24 = 143 pixels below the plot
+      (ok (search "<text transform=\"translate(113,231) rotate(-45)\" text-anchor=\"end\">policy-protocol</text>"
+                  html))
+      (ok (search ">compute-backend-unkernel</text>" html))
+      (ok (null (search "…" html)))
+      (ok (null (canvas:csp-violations html)))))
+  (testing "320 wide: the first is cut to the room at its left, with the whole name as a tooltip"
+    (let ((html (bar-html (reverse *long-names*) :width 320)))
+      (ok (= 5 (count-of "rotate(-45)" html)))
+      (ok (search ">agent-eval</text>" html)))
+    (let ((html (bar-html (list "a-name-far-too-long-for-the-corner" "b" "c" "d" "e") :width 320)))
+      ;; P = 56 + 248/10 = 81: 16 characters
+      (ok (search ">a-name-far-too-…<title>a-name-far-too-long-for-the-corner</title></text>" html))))
+  (testing "labels take two fifths of the height at most"
+    (let ((html (bar-html (list "x" "y" (make-string 200 :initial-element #\n)))))
+      (ok (search (concatenate 'string ">" (make-string 27 :initial-element #\n) "…<title>") html))))
+  (testing "an axis label stays below them"
+    (let ((html (bar-html *long-names* :x-axis (canvas:make-axis :label "system"))))
+      (ok (search "translate(113,209) rotate(-45)" html))
+      (ok (search "y=\"348\" text-anchor=\"middle\">system</text>" html))))
+  (testing "too many bands for a line of text each: every k-th has a label, all have a tick"
+    (let ((html (bar-html (loop for i from 1 to 100 collect (format nil "day ~D" i)))))
+      ;; 1700 pixels of text on 568: every third
+      (ok (= 34 (count-of "rotate(-45)" html)))
+      (ok (search ">day 4</text>" html))
+      (ok (null (search ">day 2</text>" html)))
+      (ok (search "<title>day 2, 2</title>" html) "the bar still says which it is")))
+  (testing "the other kinds with bands"
+    (ok (search "rotate(-45)"
+                (canvas:to-html (canvas:make-chart :stacked-bar
+                                                   :series (list (canvas:make-series "a" (mapcar (lambda (n) (cons n 1)) *long-names*))
+                                                                 (canvas:make-series "b" (mapcar (lambda (n) (cons n 2)) *long-names*)))))))
+    (ok (search "rotate(-45)"
+                (canvas:to-html (canvas:make-chart :box
+                                                   :series (list (canvas:make-series "a" (mapcar (lambda (n) (list n 1 2 3)) *long-names*)))))))))
