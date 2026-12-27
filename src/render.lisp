@@ -87,6 +87,17 @@
 ;;;   per tick at x = P: <line x1=P y1=YB x2=P y2=YB+6 stroke="currentColor"></line>
 ;;;                      <text x=P y=YB+20 text-anchor="middle">LABEL</text>
 ;;;   label (when the axis has one): <text x=round((X0+X1)/2) y=H-12 text-anchor="middle">…</text>
+;;;   0.4.0 (#2), tilted labels: on a chart with bands (bar, stacked bar, box,
+;;;   heat map) where some category is wider than its band (7 pixels a character,
+;;;   more than BW - 4), every label is
+;;;     <text transform="translate(P,YB+14) rotate(-45)" text-anchor="end">LABEL</text>
+;;;   A tilted character takes 5 pixels down and 5 to the left. The bottom margin
+;;;   is 23 + 5 (longest label), 45 + 5 (…) with an x-axis label, never less than
+;;;   the usual 40 / 56. A label has at most max(4, floor(2 H / 25)) characters
+;;;   (two fifths of the height) and at most max(4, floor(P / 5)) (the room to its
+;;;   left); a longer one is cut, ends in "…" and has <title>CATEGORY</title>.
+;;;   With bands under 17 pixels only every k-th band has a label, k =
+;;;   ceiling(17 ncat / (X1 - X0)), from the first; each band keeps its tick.
 ;;; Y-AXIS <g>:
 ;;;   <line x1=X0 y1=YB x2=X0 y2=YT stroke="currentColor"></line>
 ;;;   per tick at y = P: <line x1=X0-6 y1=P x2=X0 y2=P stroke="currentColor"></line>
@@ -307,14 +318,39 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
             (mapcar (lambda (v) (cons (%pos ax v) (funcall label v))) ticks))
       ax)))
 
-(defun %x-axis-group (ax yb label h)
-  (let ((x0 (%ax-px0 ax)) (x1 (%ax-px1 ax)))
+(defun %tilt-limit (categories band h)
+  "NIL when every category fits level in its BAND, else the most characters a
+tilted label may have in a chart H high (see the header, X-AXIS)."
+  (when (loop for category in categories
+                thereis (> (* 7 (length category)) (- band 4)))
+    (max 4 (floor (* 2 h) 25))))
+
+(defun %tilted-label (p yb text limit)
+  "TEXT under a band's tick at P, rising to the right, cut to LIMIT characters
+and to the room left of P."
+  (let* ((limit (min limit (max 4 (floor p 5))))
+         (cut (> (length text) limit)))
+    (canvas:el :text (list :transform (format nil "translate(~D,~D) rotate(-45)" p (+ yb 14))
+                           :text-anchor "end")
+               (if cut (concatenate 'string (subseq text 0 (1- limit)) "…") text)
+               (when cut (canvas:el :title nil text)))))
+
+(defun %x-axis-group (ax yb label h &optional tilt)
+  (let* ((x0 (%ax-px0 ax)) (x1 (%ax-px1 ax))
+         (ticks (%ax-ticks ax))
+         ;; tilted lines of text need 17 pixels of band each
+         (every (if tilt (max 1 (ceiling (* 17 (length ticks)) (- x1 x0))) 1)))
     (canvas:el :g nil
                (canvas:el :line (list :x1 x0 :y1 yb :x2 x1 :y2 yb :stroke "currentColor"))
-               (loop for (p . text) in (%ax-ticks ax)
+               (loop for (p . text) in ticks
+                     for i from 0
                      collect (canvas:el :line (list :x1 p :y1 yb :x2 p :y2 (+ yb 6)
                                                     :stroke "currentColor"))
-                     collect (canvas:el :text (list :x p :y (+ yb 20) :text-anchor "middle") text))
+                     when (zerop (mod i every))
+                       collect (if tilt
+                                   (%tilted-label p yb text tilt)
+                                   (canvas:el :text (list :x p :y (+ yb 20) :text-anchor "middle")
+                                              text)))
                (when label
                  (canvas:el :text (list :x (%round (/ (+ x0 x1) 2)) :y (- h 12)
                                         :text-anchor "middle")
@@ -732,6 +768,14 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
               finally (return margin))
         margin)))
 
+(defun %bottom-margin (categories tilt label)
+  "The room below the plot: more for tilted category labels, 5 pixels each character."
+  (if tilt
+      (max (if label 56 40)
+           (+ (if label 45 23)
+              (* 5 (min tilt (reduce #'max categories :key #'length :initial-value 0)))))
+      (if label 56 40)))
+
 (defun %figure (chart id)
   (let* ((kind (canvas:chart-kind chart))
          (texts (rest (assoc kind +kind-texts+)))
@@ -744,7 +788,10 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
          (x0 (%left-margin chart))
          (x1 (max (- w 16) (1+ x0)))
          (yt (if legendp 40 16))
-         (yb (max (- h (if x-label 56 40)) (1+ yt))))
+         (bands (when (member kind '(:bar :stacked-bar :box :heatmap))
+                  (values (canvas:chart-categories chart))))
+         (tilt (%tilt-limit bands (/ (- x1 x0) (max 1 (length bands))) h))
+         (yb (max (- h (%bottom-margin bands tilt x-label)) (1+ yt))))
     (multiple-value-bind (ax ay groups) (%plot chart x0 x1 yb yt)
       (canvas:el :figure (list :data-chart (%kind-name kind))
                  (stack-html:make-html-element
@@ -762,7 +809,7 @@ labels are made here, so a bad axis FORMAT signals before any mark is built."
                                               title)
                                    (canvas:el :desc (list :id (concatenate 'string id "-desc"))
                                               (%description chart (first texts)))
-                                   (%x-axis-group ax yb x-label h)
+                                   (%x-axis-group ax yb x-label h tilt)
                                    (%y-axis-group ay x0 y-label)
                                    groups
                                    (when legendp (if (eq kind :heatmap)

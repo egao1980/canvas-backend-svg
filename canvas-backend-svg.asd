@@ -1,5 +1,5 @@
 (defsystem "canvas-backend-svg"
-  :version "0.3.0"
+  :version "0.4.0"
   :description "Pure-Lisp SVG chart backend for canvas-protocol (H4h-1)"
   :author "Nikolai Matiushev"
   :license "MIT"

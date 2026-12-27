@@ -22,6 +22,8 @@ Deterministic, accessible inline SVG for the [canvas-protocol](https://github.co
                 (canvas:make-series "density" density-points :mark :line)))
 ```
 - Scales: linear with Heckbert nice ticks (`nice-ticks`), base-10 log (`log-ticks`), time on calendar units in UTC (`time-ticks`). The tick and label functions are canvas-protocol's, exported again under the same names (0.3.0).
+- Long category names (0.4.0): when one is wider than its band, the labels of the x axis are tilted by 45 degrees and the plot gives them room; what still does not fit ends in `…` with the whole name as a tooltip. With very narrow bands every k-th label is shown.
+- Text is 12 pixels at the chart's own size and shrinks with the picture. Give a chart in a narrow column that column's width (`:width 320`).
 - Byte-deterministic output: exact rational arithmetic, integer coordinates, and fixed label formatting (`format-tick`, `format-number`).
 - Accessible: `role="img"`, `aria-labelledby` pointing at `<title>` and `<desc>`, and a `<title>` tooltip on every mark.
 - Themeable: no colour literals but the cells of a heat map, whose colours are its data. Marks use `currentColor` and each series carries `data-series="n"`. `palette-css` gives the Okabe–Ito rules a theme includes.
