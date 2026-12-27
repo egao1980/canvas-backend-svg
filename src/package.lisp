@@ -16,6 +16,9 @@
    ;; labels
    #:format-number #:format-tick #:format-log-tick #:format-time-tick #:format-time
    ;; theming
-   #:palette-css))
+   #:palette-css
+   #:svg-drawing-backend
+   #:make-svg-drawing-backend
+   #:*svg-drawing-backend*))
 
 (in-package #:canvas-backend-svg)
